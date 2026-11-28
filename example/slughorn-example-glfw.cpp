@@ -127,6 +127,21 @@ out vec4 fragColor;
 // Slug core (Lengyel 2017); identical to osgSlug's implementation.
 // ---------------------------------------------------------------------------
 
+// The inputs every slug_Render*() call shares, split by lifetime: slug_Shape is where a shape
+// lives in the atlas (constant across a layer's quad), slug_Fragment is one sample of it.
+struct slug_Shape {
+	vec4 bandTransform; // em -> band coordinate: xy = scale, zw = offset
+	ivec2 glyphLoc; // band-texture texel of the shape's header
+	ivec2 bandMax; // highest band index per axis
+};
+
+// emJacobian: the em-space change for a one pixel step along screen x (column 0) and screen y
+// (column 1), mat2(dFdx(em), dFdy(em)).
+struct slug_Fragment {
+	vec2 renderCoord; // em-space sample point
+	mat2 emJacobian;
+};
+
 uint slug_CalcRootCode(float y1, float y2, float y3) {
 	uint i1 = floatBitsToUint(y1) >> 31u;
 	uint i2 = floatBitsToUint(y2) >> 30u;
@@ -199,6 +214,28 @@ ivec2 slug_CalcCurveLoc(ivec2 curveLoc, int offset) {
 	return loc;
 }
 
+int slug_BandY(slug_Shape shape, vec2 renderCoord) {
+	int q = clamp(
+		int(renderCoord.y * shape.bandTransform.y + shape.bandTransform.w),
+		0,
+		SLUG_INDIRECTION_SIZE - 1
+	);
+	return int(texelFetch(u_bandTexture, ivec2(shape.glyphLoc.x + q, shape.glyphLoc.y), 0).r);
+}
+
+int slug_BandX(slug_Shape shape, vec2 renderCoord) {
+	int q = clamp(
+		int(renderCoord.x * shape.bandTransform.x + shape.bandTransform.z),
+		0,
+		SLUG_INDIRECTION_SIZE - 1
+	);
+	return int(texelFetch(
+		u_bandTexture,
+		ivec2(shape.glyphLoc.x + SLUG_INDIRECTION_SIZE + q, shape.glyphLoc.y),
+		0
+	).r);
+}
+
 float slug_CalcCoverage(float xcov, float ycov, float xwgt, float ywgt) {
 	float coverage = max(
 		abs(xcov * xwgt + ycov * ywgt) / max(xwgt + ywgt, 1.0 / 65536.0),
@@ -229,33 +266,34 @@ vec4 slug_RampAcross(mat2 emJacobian, float pixelsPerEm) {
 	return vec4(-emJacobian[0].y, emJacobian[0].x, -emJacobian[1].y, emJacobian[1].x) * pixelsPerEm;
 }
 
-// emJacobian: the em-space change for a one pixel step along screen x (column 0) and screen y
-// (column 1), mat2(dFdx(em), dFdy(em)). The axis ramp reads only 1 / (|dx| + |dy|), which is
-// 1 / fwidth(em).
-float slug_Render(vec2 renderCoord, mat2 emJacobian, vec4 bandTransform, ivec2 glyphLoc, ivec2 bandMax) {
-	vec2 pixelsPerEm = 1.0 / (abs(emJacobian[0]) + abs(emJacobian[1]));
+// The axis ramp reads only frag.emJacobian's 1 / (|dx| + |dy|), which is 1 / fwidth(em).
+float slug_Render(slug_Shape shape, slug_Fragment frag) {
+	vec2 pixelsPerEm = 1.0 / (abs(frag.emJacobian[0]) + abs(frag.emJacobian[1]));
 	float reach = u_aaAxis ? 0.5 : 0.5 / SLUG_AA_SCALE_FLOOR;
-	vec4 hAcross = slug_RampAcross(emJacobian, pixelsPerEm.x);
-	vec4 vAcross = slug_RampAcross(emJacobian, pixelsPerEm.y);
+	vec4 hAcross = slug_RampAcross(frag.emJacobian, pixelsPerEm.x);
+	vec4 vAcross = slug_RampAcross(frag.emJacobian, pixelsPerEm.y);
 
 	// O(1) band index via indirection tables (2 fetches per axis).
-	int qY = clamp(int(renderCoord.y * bandTransform.y + bandTransform.w), 0, SLUG_INDIRECTION_SIZE - 1);
-	int qX = clamp(int(renderCoord.x * bandTransform.x + bandTransform.z), 0, SLUG_INDIRECTION_SIZE - 1);
-	int bandY = int(texelFetch(u_bandTexture, ivec2(glyphLoc.x + qY, glyphLoc.y), 0).r);
-	int bandX = int(texelFetch(u_bandTexture, ivec2(glyphLoc.x + SLUG_INDIRECTION_SIZE + qX, glyphLoc.y), 0).r);
+	int bandY = slug_BandY(shape, frag.renderCoord);
+	int bandX = slug_BandX(shape, frag.renderCoord);
 
-	// Horizontal bands -- headers at glyphLoc + 2*IS + bandY
+	// Horizontal bands -- headers at shape.glyphLoc + 2*IS + bandY
 	float xcov = 0.0, xwgt = 0.0;
-	uvec2 hbandData = texelFetch(u_bandTexture, ivec2(glyphLoc.x + 2 * SLUG_INDIRECTION_SIZE + bandY, glyphLoc.y), 0).xy;
+	uvec2 hbandData = texelFetch(
+		u_bandTexture,
+		ivec2(shape.glyphLoc.x + 2 * SLUG_INDIRECTION_SIZE + bandY, shape.glyphLoc.y),
+		0
+	).xy;
 
 	for(int ci = 0; ci < int(hbandData.x); ci++) {
 		// Re-derive this fetch's row every iteration (instead of computing hbandLoc once
 		// and flat-adding ci to its X) so a band's curve-index list can span more than one
 		// texture row -- removes the old "count > texWidth" hard limit on shape complexity.
 		// Costs up to ~10us on complex scenes vs. the single-fetch version; worth it.
-		ivec2 hbandLoc = slug_CalcBandLoc(glyphLoc, hbandData.y + uint(ci));
+		ivec2 hbandLoc = slug_CalcBandLoc(shape.glyphLoc, hbandData.y + uint(ci));
 		ivec2 curveLoc = ivec2(texelFetch(u_bandTexture, hbandLoc, 0).xy);
-		vec4 p12 = texelFetch(u_curveTexture, curveLoc, 0) - vec4(renderCoord, renderCoord);
+		vec4 p12 = texelFetch(u_curveTexture, curveLoc, 0) -
+			vec4(frag.renderCoord, frag.renderCoord);
 
 		// Same re-derive-per-fetch pattern as slug_CalcBandLoc above, now applied to
 		// a curve's own second texel -- needed once packTextures() (slughorn.cpp) started
@@ -265,7 +303,8 @@ float slug_Render(vec2 renderCoord, mat2 emJacobian, vec4 bandTransform, ivec2 g
 		// next to the texture fetch and sqrt-based polynomial solve already in this loop.
 		// Shipped as the default (no opt-in flag) -- lossless, and verified bit-identical
 		// against the pre-sharing renderer at real CJK-atlas scale.
-		vec2 p3 = texelFetch(u_curveTexture, slug_CalcCurveLoc(curveLoc, 1), 0).xy - renderCoord;
+		vec2 p3 = texelFetch(u_curveTexture, slug_CalcCurveLoc(curveLoc, 1), 0).xy -
+			frag.renderCoord;
 
 		if(max(max(p12.x, p12.z), p3.x) * pixelsPerEm.x < -reach) break;
 
@@ -280,18 +319,27 @@ float slug_Render(vec2 renderCoord, mat2 emJacobian, vec4 bandTransform, ivec2 g
 		}
 	}
 
-	// Vertical bands -- headers at glyphLoc + 2*IS + numHBands + bandX
+	// Vertical bands -- headers at shape.glyphLoc + 2*IS + numHBands + bandX
 	float ycov = 0.0, ywgt = 0.0;
-	uvec2 vbandData = texelFetch(u_bandTexture, ivec2(glyphLoc.x + 2 * SLUG_INDIRECTION_SIZE + bandMax.y + 1 + bandX, glyphLoc.y), 0).xy;
+	uvec2 vbandData = texelFetch(
+		u_bandTexture,
+		ivec2(
+			shape.glyphLoc.x + 2 * SLUG_INDIRECTION_SIZE + shape.bandMax.y + 1 + bandX,
+			shape.glyphLoc.y
+		),
+		0
+	).xy;
 
 	for(int ci = 0; ci < int(vbandData.x); ci++) {
 		// See the matching comment in the horizontal-band loop above.
-		ivec2 vbandLoc = slug_CalcBandLoc(glyphLoc, vbandData.y + uint(ci));
+		ivec2 vbandLoc = slug_CalcBandLoc(shape.glyphLoc, vbandData.y + uint(ci));
 		ivec2 curveLoc = ivec2(texelFetch(u_bandTexture, vbandLoc, 0).xy);
-		vec4 p12 = texelFetch(u_curveTexture, curveLoc, 0) - vec4(renderCoord, renderCoord);
+		vec4 p12 = texelFetch(u_curveTexture, curveLoc, 0) -
+			vec4(frag.renderCoord, frag.renderCoord);
 
 		// See the matching endpoint-sharing tradeoff comment in the horizontal-band loop above.
-		vec2 p3 = texelFetch(u_curveTexture, slug_CalcCurveLoc(curveLoc, 1), 0).xy - renderCoord;
+		vec2 p3 = texelFetch(u_curveTexture, slug_CalcCurveLoc(curveLoc, 1), 0).xy -
+			frag.renderCoord;
 
 		if(max(max(p12.y, p12.w), p3.y) * pixelsPerEm.y < -reach) break;
 
@@ -389,51 +437,44 @@ float slug_DistanceToCurve(vec2 p1, vec2 p2, vec2 p3) {
 // The ramp reaches half a pixel past radius but the band padding is only radius, so every band of
 // the walked axis within half a pixel of the point is walked; a curve seen twice cannot change
 // the minimum.
-float slug_RenderStroke(
-	vec2 renderCoord,
-	mat2 emJacobian,
-	vec4 bandTransform,
-	ivec2 glyphLoc,
-	ivec2 bandMax,
-	float radius
-) {
-	vec2 emsPerPixel = abs(emJacobian[0]) + abs(emJacobian[1]);
+float slug_RenderStroke(slug_Shape shape, slug_Fragment frag, float radius) {
+	vec2 emsPerPixel = abs(frag.emJacobian[0]) + abs(frag.emJacobian[1]);
 	float emPerPixel = max(0.5 * (emsPerPixel.x + emsPerPixel.y), 1e-12);
 
-	int qY = clamp(int(renderCoord.y * bandTransform.y + bandTransform.w), 0, SLUG_INDIRECTION_SIZE - 1);
-	int qX = clamp(int(renderCoord.x * bandTransform.x + bandTransform.z), 0, SLUG_INDIRECTION_SIZE - 1);
-	int bandY = int(texelFetch(u_bandTexture, ivec2(glyphLoc.x + qY, glyphLoc.y), 0).r);
-	int bandX = int(texelFetch(u_bandTexture, ivec2(glyphLoc.x + SLUG_INDIRECTION_SIZE + qX, glyphLoc.y), 0).r);
-	int hHeaders = glyphLoc.x + 2 * SLUG_INDIRECTION_SIZE;
-	int vHeaders = hHeaders + bandMax.y + 1;
-	uint hcount = texelFetch(u_bandTexture, ivec2(hHeaders + bandY, glyphLoc.y), 0).x;
-	uint vcount = texelFetch(u_bandTexture, ivec2(vHeaders + bandX, glyphLoc.y), 0).x;
+	int bandY = slug_BandY(shape, frag.renderCoord);
+	int bandX = slug_BandX(shape, frag.renderCoord);
+	int hHeaders = shape.glyphLoc.x + 2 * SLUG_INDIRECTION_SIZE;
+	int vHeaders = hHeaders + shape.bandMax.y + 1;
+	uint hcount = texelFetch(u_bandTexture, ivec2(hHeaders + bandY, shape.glyphLoc.y), 0).x;
+	uint vcount = texelFetch(u_bandTexture, ivec2(vHeaders + bandX, shape.glyphLoc.y), 0).x;
 	bool horizontal = hcount <= vcount;
 
 	// The band axis is perpendicular to the sort axis: h-bands slice y, v-bands slice x.
-	float coord = horizontal ? renderCoord.y : renderCoord.x;
-	float bandScale = horizontal ? bandTransform.y : bandTransform.x;
-	float bandOffset = horizontal ? bandTransform.w : bandTransform.z;
-	int indir = glyphLoc.x + (horizontal ? 0 : SLUG_INDIRECTION_SIZE);
+	float coord = horizontal ? frag.renderCoord.y : frag.renderCoord.x;
+	float bandScale = horizontal ? shape.bandTransform.y : shape.bandTransform.x;
+	float bandOffset = horizontal ? shape.bandTransform.w : shape.bandTransform.z;
+	int indir = shape.glyphLoc.x + (horizontal ? 0 : SLUG_INDIRECTION_SIZE);
 	int headers = horizontal ? hHeaders : vHeaders;
 	float fringe = 0.5 * emPerPixel;
 	int qFirst = clamp(int((coord - fringe) * bandScale + bandOffset), 0, SLUG_INDIRECTION_SIZE - 1);
 	int qLast = clamp(int((coord + fringe) * bandScale + bandOffset), 0, SLUG_INDIRECTION_SIZE - 1);
-	int first = int(texelFetch(u_bandTexture, ivec2(indir + qFirst, glyphLoc.y), 0).r);
-	int last = int(texelFetch(u_bandTexture, ivec2(indir + qLast, glyphLoc.y), 0).r);
+	int first = int(texelFetch(u_bandTexture, ivec2(indir + qFirst, shape.glyphLoc.y), 0).r);
+	int last = int(texelFetch(u_bandTexture, ivec2(indir + qLast, shape.glyphLoc.y), 0).r);
 
 	// Curve points are taken relative to the pixel, so the cutoff is relative too.
 	float cutoff = -radius - emPerPixel;
 	float d = 1e30;
 
 	for(int band = first; band <= last; band++) {
-		uvec2 bandData = texelFetch(u_bandTexture, ivec2(headers + band, glyphLoc.y), 0).xy;
+		uvec2 bandData = texelFetch(u_bandTexture, ivec2(headers + band, shape.glyphLoc.y), 0).xy;
 
 		for(int ci = 0; ci < int(bandData.x); ci++) {
-			ivec2 bandLoc = slug_CalcBandLoc(glyphLoc, bandData.y + uint(ci));
+			ivec2 bandLoc = slug_CalcBandLoc(shape.glyphLoc, bandData.y + uint(ci));
 			ivec2 curveLoc = ivec2(texelFetch(u_bandTexture, bandLoc, 0).xy);
-			vec4 p12 = texelFetch(u_curveTexture, curveLoc, 0) - vec4(renderCoord, renderCoord);
-			vec2 p3 = texelFetch(u_curveTexture, slug_CalcCurveLoc(curveLoc, 1), 0).xy - renderCoord;
+			vec4 p12 = texelFetch(u_curveTexture, curveLoc, 0) -
+				vec4(frag.renderCoord, frag.renderCoord);
+			vec2 p3 = texelFetch(u_curveTexture, slug_CalcCurveLoc(curveLoc, 1), 0).xy -
+				frag.renderCoord;
 			float maxCoord = horizontal ? max(max(p12.x, p12.z), p3.x) : max(max(p12.y, p12.w), p3.y);
 
 			if(maxCoord < cutoff) break;
@@ -449,16 +490,15 @@ float slug_RenderStroke(
 // main
 // ---------------------------------------------------------------------------
 void main() {
-	ivec2 glyphLoc = ivec2(v_shapeData.xy);
-	ivec2 bandMax = ivec2(v_shapeData.zw);
+	slug_Shape shape = slug_Shape(v_bandTransform, ivec2(v_shapeData.xy), ivec2(v_shapeData.zw));
 
 	// Taken here, before any branch or discard: derivatives need all four pixels of the 2x2 quad.
-	mat2 emJacobian = mat2(dFdx(v_emCoord), dFdy(v_emCoord));
+	slug_Fragment frag = slug_Fragment(v_emCoord, mat2(dFdx(v_emCoord), dFdy(v_emCoord)));
 
 	// The shape's kind picks the method: a stroke radius means its curves are a centerline.
 	float fill = v_strokeRadius > 0.0
-		? slug_RenderStroke(v_emCoord, emJacobian, v_bandTransform, glyphLoc, bandMax, v_strokeRadius)
-		: slug_Render(v_emCoord, emJacobian, v_bandTransform, glyphLoc, bandMax)
+		? slug_RenderStroke(shape, frag, v_strokeRadius)
+		: slug_Render(shape, frag)
 	;
 
 	if(fill < 0.001) discard;

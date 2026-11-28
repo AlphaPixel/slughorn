@@ -295,19 +295,19 @@ struct Sampler {
 	// -------------------------------------------------------------------------
 
 	Sample renderSample(Point r, slug_t ppeX, slug_t ppeY) const {
-		return _renderSample(r, {EmJacobian::fromPixelsPerEm(ppeX, ppeY), ppeX, ppeY});
+		return _renderSample({r, EmJacobian::fromPixelsPerEm(ppeX, ppeY), ppeX, ppeY});
 	}
 
 	Sample renderSample(Point r, const EmJacobian& em) const {
-		return _renderSample(r, {em, em.ppeX(), em.ppeY()});
+		return _renderSample({r, em, em.ppeX(), em.ppeY()});
 	}
 
 	Sample renderSampleBanded(Point r, slug_t ppeX, slug_t ppeY) const {
-		return _renderSampleBanded(r, {EmJacobian::fromPixelsPerEm(ppeX, ppeY), ppeX, ppeY});
+		return _renderSampleBanded({r, EmJacobian::fromPixelsPerEm(ppeX, ppeY), ppeX, ppeY});
 	}
 
 	Sample renderSampleBanded(Point r, const EmJacobian& em) const {
-		return _renderSampleBanded(r, {em, em.ppeX(), em.ppeY()});
+		return _renderSampleBanded({r, em, em.ppeX(), em.ppeY()});
 	}
 
 	Sample renderSample(slug_t rx, slug_t ry, slug_t ppeX, slug_t ppeY) const {
@@ -425,28 +425,30 @@ private:
 	// 0.13 off the ramp at 25-35 degrees.
 	static constexpr slug_t EDGE_SCALE_FLOOR = 0.25_cv;
 
-	// A sample's pixel footprint: the Jacobian, plus the per-axis pixels per em it implies (kept
-	// as given by the ppeX/ppeY entry points, so Axis results are unchanged by the round trip).
-	struct _Pixel {
-		EmJacobian em;
+	// One sample: its em-space point and the Jacobian, plus the per-axis pixels per em the Jacobian
+	// implies (kept as given by the ppeX/ppeY entry points, so Axis results are unchanged by the
+	// round trip). Mirrors osgSlug's slug_Fragment; the shape half (slug_Shape) is Sampler::shape.
+	struct _Fragment {
+		Point renderCoord;
+		EmJacobian emJacobian;
 		slug_t ppeX;
 		slug_t ppeY;
 	};
 
-	Sample _renderSample(Point r, const _Pixel& px) const {
-		if(shape.strokeRadius > 0_cv) return _renderStroke(r, px, false);
+	Sample _renderSample(const _Fragment& frag) const {
+		if(shape.strokeRadius > 0_cv) return _renderStroke(frag, false);
 
 		Sample out;
 
 		for(const auto& c : curves) {
 			out.iters++;
 
-			const Point p1 = c.p1() - r;
-			const Point p2 = c.p2() - r;
-			const Point p3 = c.p3() - r;
+			const Point p1 = c.p1() - frag.renderCoord;
+			const Point p2 = c.p2() - frag.renderCoord;
+			const Point p3 = c.p3() - frag.renderCoord;
 
-			_addHorizCrossings(out, p1, p2, p3, px);
-			_addVertCrossings(out, p1, p2, p3, px);
+			_addHorizCrossings(out, p1, p2, p3, frag);
+			_addVertCrossings(out, p1, p2, p3, frag);
 		}
 
 		out.fill = _calcCoverage(out.xcov, out.ycov, out.xwgt, out.ywgt);
@@ -454,34 +456,40 @@ private:
 		return out;
 	}
 
-	Sample _renderSampleBanded(Point r, const _Pixel& px) const {
-		if(shape.strokeRadius > 0_cv) return _renderStroke(r, px, true);
+	Sample _renderSampleBanded(const _Fragment& frag) const {
+		if(shape.strokeRadius > 0_cv) return _renderStroke(frag, true);
 
 		Sample out;
 
 		if(hbandOffsets.size() < 2 || vbandOffsets.size() < 2) return out;
 
-		const uint32_t bandX = _lookupBandIndir(r.x * shape.bandScaleX + shape.bandOffsetX, indirX);
-		const uint32_t bandY = _lookupBandIndir(r.y * shape.bandScaleY + shape.bandOffsetY, indirY);
+		const uint32_t bandX = _lookupBandIndir(
+			frag.renderCoord.x * shape.bandScaleX + shape.bandOffsetX,
+			indirX
+		);
+		const uint32_t bandY = _lookupBandIndir(
+			frag.renderCoord.y * shape.bandScaleY + shape.bandOffsetY,
+			indirY
+		);
 
 		auto process = [&](uint32_t ci, bool horizontal) -> bool {
 			out.iters++;
 
 			const auto& c = curves[ci];
-			const Point p1 = c.p1() - r;
-			const Point p2 = c.p2() - r;
-			const Point p3 = c.p3() - r;
+			const Point p1 = c.p1() - frag.renderCoord;
+			const Point p2 = c.p2() - frag.renderCoord;
+			const Point p3 = c.p3() - frag.renderCoord;
 
 			if(horizontal) {
-				if(std::max({p1.x, p2.x, p3.x}) * px.ppeX < -_rampReach()) return false;
+				if(std::max({p1.x, p2.x, p3.x}) * frag.ppeX < -_rampReach()) return false;
 
-				_addHorizCrossings(out, p1, p2, p3, px);
+				_addHorizCrossings(out, p1, p2, p3, frag);
 			}
 
 			else {
-				if(std::max({p1.y, p2.y, p3.y}) * px.ppeY < -_rampReach()) return false;
+				if(std::max({p1.y, p2.y, p3.y}) * frag.ppeY < -_rampReach()) return false;
 
-				_addVertCrossings(out, p1, p2, p3, px);
+				_addVertCrossings(out, p1, p2, p3, frag);
 			}
 
 			return true;
@@ -518,11 +526,11 @@ private:
 	// strokeRadius (em, fixed at build time). Every band of the chosen axis within half a pixel of
 	// the point is walked, so a curve filed only in a neighboring band still contributes there;
 	// walking a curve twice cannot change the minimum.
-	Sample _renderStroke(Point r, const _Pixel& px, bool banded) const {
+	Sample _renderStroke(const _Fragment& frag, bool banded) const {
 		Sample out;
 
 		const slug_t radius = shape.strokeRadius;
-		const slug_t emPerPixel = 0.5_cv * (1_cv / px.ppeX + 1_cv / px.ppeY);
+		const slug_t emPerPixel = 0.5_cv * (1_cv / frag.ppeX + 1_cv / frag.ppeY);
 
 		slug_t d = std::numeric_limits<slug_t>::infinity();
 
@@ -530,15 +538,21 @@ private:
 			for(const auto& c : curves) {
 				out.iters++;
 
-				d = std::min(d, distanceToCurve(c, r));
+				d = std::min(d, distanceToCurve(c, frag.renderCoord));
 			}
 		}
 
 		else {
 			if(hbandOffsets.size() < 2 || vbandOffsets.size() < 2) return out;
 
-			const uint32_t bandX = _lookupBandIndir(r.x * shape.bandScaleX + shape.bandOffsetX, indirX);
-			const uint32_t bandY = _lookupBandIndir(r.y * shape.bandScaleY + shape.bandOffsetY, indirY);
+			const uint32_t bandX = _lookupBandIndir(
+				frag.renderCoord.x * shape.bandScaleX + shape.bandOffsetX,
+				indirX
+			);
+			const uint32_t bandY = _lookupBandIndir(
+				frag.renderCoord.y * shape.bandScaleY + shape.bandOffsetY,
+				indirY
+			);
 
 			if(bandY + 1 >= hbandOffsets.size() || bandX + 1 >= vbandOffsets.size()) return out;
 
@@ -547,10 +561,11 @@ private:
 			const bool horizontal = hcount <= vcount;
 			const auto& offsets = horizontal ? hbandOffsets : vbandOffsets;
 			const auto& indices = horizontal ? hbandIndices : vbandIndices;
-			const slug_t cutoff = (horizontal ? r.x : r.y) - radius - emPerPixel;
+			const slug_t along = horizontal ? frag.renderCoord.x : frag.renderCoord.y;
+			const slug_t cutoff = along - radius - emPerPixel;
 
 			// The band axis is perpendicular to the sort axis: h-bands slice y, v-bands slice x.
-			const slug_t coord = horizontal ? r.y : r.x;
+			const slug_t coord = horizontal ? frag.renderCoord.y : frag.renderCoord.x;
 			const slug_t bandScale = horizontal ? shape.bandScaleY : shape.bandScaleX;
 			const slug_t bandOffset = horizontal ? shape.bandOffsetY : shape.bandOffsetX;
 			const auto& indir = horizontal ? indirY : indirX;
@@ -570,7 +585,7 @@ private:
 
 					out.iters++;
 
-					d = std::min(d, distanceToCurve(c, r));
+					d = std::min(d, distanceToCurve(c, frag.renderCoord));
 				}
 			}
 		}
@@ -671,14 +686,14 @@ private:
 	// EDGE_SCALE_FLOOR, which bounds how far behind the sample a crossing can still contribute (see
 	// _rampReach()); the floor only bends edges within about 18 degrees of parallel to this ray,
 	// where the other ray carries most of the weight. A degenerate tangent keeps the axis ramp.
-	slug_t _rampScale(const Crossing& c, bool horizontal, const _Pixel& px) const {
+	slug_t _rampScale(const Crossing& c, bool horizontal, const _Fragment& frag) const {
 		if(aaRamp == AARamp::Axis) return 1_cv;
 
 		const slug_t nx = c.tangent.y;
 		const slug_t ny = -c.tangent.x;
-		const slug_t acrossX = std::abs(nx * px.em.dxX + ny * px.em.dxY);
-		const slug_t acrossY = std::abs(nx * px.em.dyX + ny * px.em.dyY);
-		const slug_t across = (acrossX + acrossY) * (horizontal ? px.ppeX : px.ppeY);
+		const slug_t acrossX = std::abs(nx * frag.emJacobian.dxX + ny * frag.emJacobian.dxY);
+		const slug_t acrossY = std::abs(nx * frag.emJacobian.dyX + ny * frag.emJacobian.dyY);
+		const slug_t across = (acrossX + acrossY) * (horizontal ? frag.ppeX : frag.ppeY);
 
 		if(across <= 0_cv) return 1_cv;
 
@@ -691,7 +706,13 @@ private:
 		return aaRamp == AARamp::Axis ? 0.5_cv : 0.5_cv / EDGE_SCALE_FLOOR;
 	}
 
-	void _addHorizCrossings(Sample& out, Point p1, Point p2, Point p3, const _Pixel& px) const {
+	void _addHorizCrossings(
+		Sample& out,
+		Point p1,
+		Point p2,
+		Point p3,
+		const _Fragment& frag
+	) const {
 		const uint32_t code = _calcRootCode(p1.y, p2.y, p3.y);
 
 		if(!code) return;
@@ -699,21 +720,27 @@ private:
 		const auto [c1, c2] = _solveHorizPoly(p1, p2, p3);
 
 		if(code & 0x01u) {
-			const slug_t r = c1.r * px.ppeX;
+			const slug_t r = c1.r * frag.ppeX;
 
-			out.xcov += _clamp(r * _rampScale(c1, true, px) + 0.5_cv, 0_cv, 1_cv);
+			out.xcov += _clamp(r * _rampScale(c1, true, frag) + 0.5_cv, 0_cv, 1_cv);
 			out.xwgt = std::max(out.xwgt, _clamp(1_cv - std::abs(r) * 2_cv, 0_cv, 1_cv));
 		}
 
 		if(code & 0x100u) {
-			const slug_t r = c2.r * px.ppeX;
+			const slug_t r = c2.r * frag.ppeX;
 
-			out.xcov -= _clamp(r * _rampScale(c2, true, px) + 0.5_cv, 0_cv, 1_cv);
+			out.xcov -= _clamp(r * _rampScale(c2, true, frag) + 0.5_cv, 0_cv, 1_cv);
 			out.xwgt = std::max(out.xwgt, _clamp(1_cv - std::abs(r) * 2_cv, 0_cv, 1_cv));
 		}
 	}
 
-	void _addVertCrossings(Sample& out, Point p1, Point p2, Point p3, const _Pixel& px) const {
+	void _addVertCrossings(
+		Sample& out,
+		Point p1,
+		Point p2,
+		Point p3,
+		const _Fragment& frag
+	) const {
 		const uint32_t code = _calcRootCode(p1.x, p2.x, p3.x);
 
 		if(!code) return;
@@ -721,16 +748,16 @@ private:
 		const auto [c1, c2] = _solveVertPoly(p1, p2, p3);
 
 		if(code & 0x01u) {
-			const slug_t r = c1.r * px.ppeY;
+			const slug_t r = c1.r * frag.ppeY;
 
-			out.ycov -= _clamp(r * _rampScale(c1, false, px) + 0.5_cv, 0_cv, 1_cv);
+			out.ycov -= _clamp(r * _rampScale(c1, false, frag) + 0.5_cv, 0_cv, 1_cv);
 			out.ywgt = std::max(out.ywgt, _clamp(1_cv - std::abs(r) * 2_cv, 0_cv, 1_cv));
 		}
 
 		if(code & 0x100u) {
-			const slug_t r = c2.r * px.ppeY;
+			const slug_t r = c2.r * frag.ppeY;
 
-			out.ycov += _clamp(r * _rampScale(c2, false, px) + 0.5_cv, 0_cv, 1_cv);
+			out.ycov += _clamp(r * _rampScale(c2, false, frag) + 0.5_cv, 0_cv, 1_cv);
 			out.ywgt = std::max(out.ywgt, _clamp(1_cv - std::abs(r) * 2_cv, 0_cv, 1_cv));
 		}
 	}
