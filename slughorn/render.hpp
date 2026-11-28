@@ -57,6 +57,11 @@ struct Sample {
 	slug_t xwgt = 0_cv;
 	slug_t ywgt = 0_cv;
 
+	// Centerline strokes only: the em distance from the point to the nearest centerline curve (the
+	// stroke covers distance <= Shape::strokeRadius), or infinity when no curve was within reach.
+	// -1 for every other shape.
+	slug_t distance = -1_cv;
+
 	uint32_t iters = 0;
 };
 
@@ -529,6 +534,8 @@ private:
 	Sample _renderStroke(const _Fragment& frag, bool banded) const {
 		Sample out;
 
+		out.distance = std::numeric_limits<slug_t>::infinity();
+
 		const slug_t radius = shape.strokeRadius;
 		const slug_t emPerPixel = 0.5_cv * (1_cv / frag.ppeX + 1_cv / frag.ppeY);
 
@@ -590,6 +597,7 @@ private:
 			}
 		}
 
+		out.distance = d;
 		out.fill = emPerPixel > 0_cv
 			? _clamp((radius - d) / emPerPixel + 0.5_cv, 0_cv, 1_cv)
 			: (d <= radius ? 1_cv : 0_cv)

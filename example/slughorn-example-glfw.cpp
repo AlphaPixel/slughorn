@@ -437,7 +437,10 @@ float slug_DistanceToCurve(vec2 p1, vec2 p2, vec2 p3) {
 // The ramp reaches half a pixel past radius but the band padding is only radius, so every band of
 // the walked axis within half a pixel of the point is walked; a curve seen twice cannot change
 // the minimum.
-float slug_RenderStroke(slug_Shape shape, slug_Fragment frag, float radius) {
+//
+// out distance: the em distance to the nearest centerline curve (the minimum above), or 1e30 when
+// no curve was within reach (such a fragment's coverage is 0).
+float slug_RenderStroke(slug_Shape shape, slug_Fragment frag, float radius, out float distance) {
 	vec2 emsPerPixel = abs(frag.emJacobian[0]) + abs(frag.emJacobian[1]);
 	float emPerPixel = max(0.5 * (emsPerPixel.x + emsPerPixel.y), 1e-12);
 
@@ -483,6 +486,8 @@ float slug_RenderStroke(slug_Shape shape, slug_Fragment frag, float radius) {
 		}
 	}
 
+	distance = d;
+
 	return clamp((radius - d) / emPerPixel + 0.5, 0.0, 1.0);
 }
 
@@ -496,8 +501,9 @@ void main() {
 	slug_Fragment frag = slug_Fragment(v_emCoord, mat2(dFdx(v_emCoord), dFdy(v_emCoord)));
 
 	// The shape's kind picks the method: a stroke radius means its curves are a centerline.
+	float strokeDistance = -1.0;
 	float fill = v_strokeRadius > 0.0
-		? slug_RenderStroke(shape, frag, v_strokeRadius)
+		? slug_RenderStroke(shape, frag, v_strokeRadius, strokeDistance)
 		: slug_Render(shape, frag)
 	;
 

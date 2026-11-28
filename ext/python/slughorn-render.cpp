@@ -67,6 +67,7 @@ void bind_render(py::module_& render) {
 		.def_readonly("ycov", &Sample::ycov)
 		.def_readonly("xwgt", &Sample::xwgt)
 		.def_readonly("ywgt", &Sample::ywgt)
+		.def_readonly("distance", &Sample::distance)
 		.def_readonly("iters", &Sample::iters)
 		.def("__repr__", [](const Sample& r) {
 			std::ostringstream ss;
@@ -77,6 +78,7 @@ void bind_render(py::module_& render) {
 				<< ", ycov=" << r.ycov
 				<< ", xwgt=" << r.xwgt
 				<< ", ywgt=" << r.ywgt
+				<< ", distance=" << r.distance
 				<< ", iters=" << r.iters << ")"
 			;
 

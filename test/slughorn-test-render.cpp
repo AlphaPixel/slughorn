@@ -19,6 +19,7 @@
 #include "slughorn/serial.hpp"
 
 #include <cassert>
+#include <cmath>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -112,6 +113,18 @@ static int runInMemory() {
 	canvas.fill({1_cv, 1_cv, 1_cv, 1_cv}, 1_cv, Key("triangle"));
 	canvas.finalize(Key("triangle_comp"));
 
+	// Horizontal centerline stroke, 0.1 em wide (strokeRadius 0.05)
+	canvas.beginPath();
+	canvas.moveTo(0.1_cv, 0.5_cv);
+	canvas.lineTo(0.9_cv, 0.5_cv);
+	canvas.stroke(
+		{0.1_cv, slughorn::canvas::Stroke::Method::Centerline},
+		{1_cv, 1_cv, 1_cv, 1_cv},
+		1_cv,
+		Key("line")
+	);
+	canvas.finalize(Key("line_comp"));
+
 	atlas.build();
 
 	std::cout << atlas.getPackingStats() << '\n';
@@ -161,6 +174,66 @@ static int runInMemory() {
 		std::cout << " tip=" << tip << " center=" << center << '\n';
 
 		assert(center >= 0.5_cv && "triangle center should have high coverage");
+	}
+
+	// --- Centerline stroke: Sample::distance ---
+	{
+		auto s = slughorn::render::decode(atlas, Key("line"));
+		const slug_t radius = s.shape.strokeRadius;
+
+		assert(radius > 0_cv && "line should be a centerline stroke shape");
+		assert(!s.curves.empty() && "line Sampler should have curves");
+
+		// Probe around the first curve's midpoint, in the shape's own em space; the line is
+		// horizontal, so a vertical offset IS the distance.
+		const auto& c = s.curves.front();
+		const slughorn::Point mid = {(c.x1 + c.x3) * 0.5_cv, (c.y1 + c.y3) * 0.5_cv};
+		const slug_t ppe = 100_cv;
+		const slug_t eps = 1e-4_cv;
+
+		auto approx = [](slug_t a, slug_t b, slug_t e) { return std::abs(a - b) <= e; };
+
+		for(const bool banded : {false, true}) {
+			auto sample = [&](slug_t dy) {
+				const slughorn::Point p = {mid.x, mid.y + dy};
+
+				return banded ? s.renderSampleBanded(p, ppe, ppe) : s.renderSample(p, ppe, ppe);
+			};
+
+			const auto on = sample(0_cv);
+			const auto inside = sample(radius * 0.6_cv);
+			const auto distant = sample(radius * 6_cv);
+
+			std::cout
+				<< "line (" << (banded ? "banded" : "unbanded") << "): radius=" << radius
+				<< " on=" << on.distance
+				<< " inside=" << inside.distance
+				<< " distant=" << distant.distance
+				<< '\n'
+			;
+
+			assert(approx(on.distance, 0_cv, eps) && "distance on the centerline should be 0");
+			assert(on.fill >= 0.999_cv && "centerline should be fully covered");
+			assert(approx(inside.distance, radius * 0.6_cv, eps) && "inside distance is exact");
+			assert(inside.fill >= 0.999_cv && "0.6 * radius should be fully covered");
+			assert(distant.distance > radius && "far point must report a distance past the radius");
+			assert(distant.fill <= 0_cv && "far point should be uncovered");
+
+			// Unbanded walks every curve, so even the far distance is exact.
+			if(!banded) {
+				assert(
+					approx(distant.distance, radius * 6_cv, eps) &&
+					"unbanded far distance should be exact"
+				);
+			}
+		}
+
+		// A fill shape reports no stroke distance.
+		const auto circle = slughorn::render::decode(atlas, Key("circle"));
+
+		assert(circle.renderSample({0.5_cv, 0.5_cv}, ppe, ppe).distance == -1_cv);
+
+		std::cout << "Centerline stroke distance checks passed.\n";
 	}
 
 #ifdef SLUGHORN_HAS_SDF
