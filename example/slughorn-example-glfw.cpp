@@ -357,22 +357,24 @@ float slug_Render(slug_Shape shape, slug_Fragment frag) {
 }
 
 // ---------------------------------------------------------------------------
-// Centerline strokes; mirrors slughorn::render::distanceToCurve() and Sampler::_renderStroke().
+// Centerline strokes; mirrors slughorn::render::closestOnCurve()/distanceToCurve() and
+// Sampler::_renderStroke().
 // ---------------------------------------------------------------------------
 
-// Distance from the origin to B(t) = p1 + 2t * a + t^2 * c.
-float slug_DistanceAt(vec2 p1, vec2 a, vec2 c, float t) {
-	return length(p1 + t * (2.0 * a + t * c));
+// B(t) = p1 + 2t * a + t^2 * c, relative to the origin.
+vec2 slug_PointAt(vec2 p1, vec2 a, vec2 c, float t) {
+	return p1 + t * (2.0 * a + t * c);
 }
 
-// Distance from the origin to the quadratic p1, p2, p3 (points already relative to the pixel).
-// The nearest point solves B(t) . B'(t) = 0:
+// The point of the quadratic p1, p2, p3 (points already relative to the pixel) nearest the origin,
+// as a vector from the origin: its length is the distance, and its negation over that length is the
+// distance's gradient. The nearest point solves B(t) . B'(t) = 0:
 //
 //     (c . c) t^3 + 3 (a . c) t^2 + (2 (a . a) + p1 . c) t + p1 . a = 0
 //
 // with a = p2 - p1 and c = p1 - 2 * p2 + p3. Its real roots clamped to [0, 1], plus both
 // endpoints (round caps), are the candidates.
-float slug_DistanceToCurve(vec2 p1, vec2 p2, vec2 p3) {
+vec2 slug_ClosestOnCurve(vec2 p1, vec2 p2, vec2 p3) {
 	vec2 a = p2 - p1;
 	vec2 c = p1 - 2.0 * p2 + p3;
 	float cc = dot(c, c);
@@ -384,7 +386,7 @@ float slug_DistanceToCurve(vec2 p1, vec2 p2, vec2 p3) {
 		float len2 = dot(d, d);
 		float t = len2 > 0.0 ? clamp(-dot(p1, d) / len2, 0.0, 1.0) : 0.0;
 
-		return length(p1 + t * d);
+		return p1 + t * d;
 	}
 
 	// Monic cubic t^3 + ma t^2 + mb t + mk, then depressed with t = u - ma / 3: u^3 + p u + q = 0.
@@ -395,7 +397,10 @@ float slug_DistanceToCurve(vec2 p1, vec2 p2, vec2 p3) {
 	float q = 2.0 * ma * ma * ma / 27.0 - ma * mb / 3.0 + mk;
 	float shift = -ma / 3.0;
 	float disc = q * q / 4.0 + p * p * p / 27.0;
-	float best = min(slug_DistanceAt(p1, a, c, 0.0), slug_DistanceAt(p1, a, c, 1.0));
+	vec2 best = p1;
+	vec2 end = slug_PointAt(p1, a, c, 1.0);
+
+	if(dot(end, end) < dot(best, best)) best = end;
 
 	if(disc > 0.0) {
 		// One real root. The cube root takes the sign that adds like signs (no cancellation); the
@@ -404,8 +409,9 @@ float slug_DistanceToCurve(vec2 p1, vec2 p2, vec2 p3) {
 		float h = q >= 0.0 ? -q / 2.0 - s : -q / 2.0 + s;
 		float w = sign(h) * pow(abs(h), 1.0 / 3.0);
 		float u = w != 0.0 ? w - p / (3.0 * w) : 0.0;
+		vec2 b = slug_PointAt(p1, a, c, clamp(u + shift, 0.0, 1.0));
 
-		best = min(best, slug_DistanceAt(p1, a, c, clamp(u + shift, 0.0, 1.0)));
+		if(dot(b, b) < dot(best, best)) best = b;
 	}
 
 	else {
@@ -417,12 +423,18 @@ float slug_DistanceToCurve(vec2 p1, vec2 p2, vec2 p3) {
 
 		for(int i = 0; i < 3; i++) {
 			float u = m * cos(theta - float(i) * third);
+			vec2 b = slug_PointAt(p1, a, c, clamp(u + shift, 0.0, 1.0));
 
-			best = min(best, slug_DistanceAt(p1, a, c, clamp(u + shift, 0.0, 1.0)));
+			if(dot(b, b) < dot(best, best)) best = b;
 		}
 	}
 
 	return best;
+}
+
+// Distance from the origin to the quadratic p1, p2, p3 (points already relative to the pixel).
+float slug_DistanceToCurve(vec2 p1, vec2 p2, vec2 p3) {
+	return length(slug_ClosestOnCurve(p1, p2, p3));
 }
 
 // A stroke shape's curves are a centerline; a point is covered within radius em of the nearest

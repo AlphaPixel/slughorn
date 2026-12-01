@@ -129,7 +129,9 @@ struct EmJacobian {
 };
 
 // ================================================================================================
-// distanceToCurve - em distance from a point to a quadratic curve (centerline strokes)
+// closestOnCurve / distanceToCurve - nearest point of a quadratic curve to a point (centerline
+// strokes), as the em vector from the point to it; distanceToCurve() is its length. Mirrors the
+// GLSL slug_ClosestOnCurve() / slug_DistanceToCurve().
 //
 // With the point moved to the origin, the curve is B(t) = p1 + 2t * A + t^2 * C for t in [0, 1],
 // where A = p2 - p1 and C = p1 - 2 * p2 + p3. The nearest point is where the curve's direction
@@ -147,12 +149,12 @@ struct EmJacobian {
 // is then the segment p1 -> p3, measured directly.
 // ================================================================================================
 
-inline slug_t distanceToCurve(const Atlas::Curve& c, Point point) {
+inline Point closestOnCurve(const Atlas::Curve& c, Point point) {
 	const Point p1 = c.p1() - point;
 	const Point A = c.p2() - c.p1();
 	const Point C = c.p1() - 2_cv * c.p2() + c.p3();
 
-	auto distanceAt = [&](slug_t t) { return length(p1 + t * (2_cv * A + t * C)); };
+	auto pointAt = [&](slug_t t) { return p1 + t * (2_cv * A + t * C); };
 
 	const slug_t cc = dot(C, C);
 	const slug_t aa = dot(A, A);
@@ -163,7 +165,7 @@ inline slug_t distanceToCurve(const Atlas::Curve& c, Point point) {
 		const slug_t len2 = dot(d, d);
 		const slug_t t = len2 > 0_cv ? std::clamp(-dot(p1, d) / len2, 0_cv, 1_cv) : 0_cv;
 
-		return length(p1 + t * d);
+		return p1 + t * d;
 	}
 
 	// Monic cubic t^3 + a t^2 + b t + k, then depressed with t = u - a / 3: u^3 + p u + q = 0.
@@ -175,11 +177,15 @@ inline slug_t distanceToCurve(const Atlas::Curve& c, Point point) {
 	const slug_t shift = -a / 3_cv;
 	const slug_t disc = q * q / 4_cv + p * p * p / 27_cv;
 
-	slug_t best = std::min(distanceAt(0_cv), distanceAt(1_cv));
+	Point best = p1;
 
-	auto consider = [&](slug_t u) {
-		best = std::min(best, distanceAt(std::clamp(u + shift, 0_cv, 1_cv)));
+	auto keepNearer = [&](Point candidate) {
+		if(dot(candidate, candidate) < dot(best, best)) best = candidate;
 	};
+
+	keepNearer(pointAt(1_cv));
+
+	auto consider = [&](slug_t u) { keepNearer(pointAt(std::clamp(u + shift, 0_cv, 1_cv))); };
 
 	if(disc > 0_cv) {
 		// One real root. The cube root takes the sign that adds like signs (no cancellation); the
@@ -203,6 +209,10 @@ inline slug_t distanceToCurve(const Atlas::Curve& c, Point point) {
 	}
 
 	return best;
+}
+
+inline slug_t distanceToCurve(const Atlas::Curve& c, Point point) {
+	return length(closestOnCurve(c, point));
 }
 
 struct Sampler;
