@@ -11,6 +11,10 @@
 // known analytic area (a correctness check that doesn't require any visualization). Also runs
 // extrude() on each and checks basic mesh invariants (index bounds, multiple-of-3 sizes).
 
+// These checks are plain assert()s: keep them live even in NDEBUG (Release) builds, or the test
+// silently "passes" having checked nothing. Must precede every #include (incl. <cassert>).
+#undef NDEBUG
+
 #include "slughorn/canvas.hpp"
 #include "slughorn/tessellate.hpp"
 

@@ -371,7 +371,7 @@ int main(int argc, char** argv) {
 
 	// Full-circle colour wheel: red -> yellow -> green -> cyan -> blue -> magenta -> red.
 	{
-		const auto PI = cv(M_PI);
+		const auto PI = slughorn::PI_CV;
 
 		auto grad = canvas.createSweepGradient(
 			0.5_cv, 0.5_cv, // center
@@ -397,7 +397,7 @@ int main(int argc, char** argv) {
 	// Sweep from -135 degrees to +135 degrees (bottom-left to bottom-right, leaving a gap at the
 	// bottom).
 	{
-		const auto PI = cv(M_PI);
+		const auto PI = slughorn::PI_CV;
 
 		auto grad = canvas.createSweepGradient(
 			0.5_cv, 0.5_cv,
@@ -428,7 +428,7 @@ int main(int argc, char** argv) {
 	// ============================================================================================
 
 	{
-		const auto PI = cv(M_PI);
+		const auto PI = slughorn::PI_CV;
 
 		const slug_t CX = 0.5_cv, CY = 0.5_cv;
 		const slug_t FACE_R = 0.45_cv;
@@ -459,7 +459,7 @@ int main(int argc, char** argv) {
 		for(int i = 0; i < 12; ++i) {
 			canvas.save();
 			canvas.translate(CX, CY);
-			canvas.rotate(cv(i * 2.0 * M_PI / 12.0));
+			canvas.rotate(cv(i) * 2_cv * slughorn::PI_CV / 12_cv);
 
 			canvas.moveTo(0_cv, TICK_INNER);
 			canvas.lineTo(0_cv, TICK_OUTER);
@@ -909,7 +909,7 @@ int main(int argc, char** argv) {
 		canvas.finalize(Key("chain_circle_composite"));
 
 		// -- Canvas: transform state chain, then separate geometry + commit --
-		const auto PI = cv(M_PI);
+		const auto PI = slughorn::PI_CV;
 
 		canvas.save()
 			.translate(0.5_cv, 0.5_cv)

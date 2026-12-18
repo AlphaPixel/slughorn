@@ -419,8 +419,13 @@ struct Sampler {
 
 #ifdef SLUGHORN_HAS_PARALLEL
 		if(parallel) {
+			// Clang's OpenMP cannot capture structured bindings (`height`), so
+			// the loop bound must be a plain local; MSVC's OpenMP 2.0 requires
+			// a signed loop index (C3016), hence int (same as Atlas::bakeSDF).
+			const int rows = static_cast<int>(height);
+
 			#pragma omp parallel for schedule(static)
-			for(uint32_t j = 0; j < height; j++) renderRow(j);
+			for(int j = 0; j < rows; j++) renderRow(static_cast<uint32_t>(j));
 			return grid;
 		}
 #else

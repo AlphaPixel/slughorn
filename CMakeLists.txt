@@ -11,6 +11,9 @@ if(WIN32)
 		/W4
 		/WX
 		/wd4100
+		# C6993 ("Code analysis ignores OpenMP constructs") is informational only, but
+		# /WX promotes it to an error whenever SLUGHORN_RENDER_PARALLEL enables OpenMP.
+		/wd6993
 		/analyze
 		/analyze:external-
 		# The MSVC STL/SDK headers are reached via the INCLUDE env var, not -I,
@@ -153,6 +156,18 @@ if(SLUGHORN_FREETYPE)
 	target_link_libraries(slughorn PUBLIC Freetype::Freetype)
 endif()
 
+# OpenMP is probed once, up front, because both slughorn and msdfgen consume the
+# result. (Clang needs libomp installed separately, e.g. `libomp-dev`.)
+set(SLUGHORN_OPENMP_FOUND OFF)
+
+if(SLUGHORN_RENDER_PARALLEL)
+	find_package(OpenMP QUIET COMPONENTS CXX)
+
+	if(OpenMP_CXX_FOUND)
+		set(SLUGHORN_OPENMP_FOUND ON)
+	endif()
+endif()
+
 # https://github.com/Chlumsky/msdfgen.git
 if(SLUGHORN_SDF)
 	if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ext/msdfgen")
@@ -165,7 +180,9 @@ if(SLUGHORN_SDF)
 	set(MSDFGEN_CORE_ONLY ON CACHE BOOL "" FORCE)
 	set(MSDFGEN_BUILD_STANDALONE OFF CACHE BOOL "" FORCE)
 	set(MSDFGEN_USE_VCPKG OFF CACHE BOOL "" FORCE)
-	set(MSDFGEN_USE_OPENMP ${SLUGHORN_RENDER_PARALLEL} CACHE BOOL "" FORCE)
+	# Only enable msdfgen's OpenMP when we actually found it; msdfgen uses
+	# find_package(OpenMP REQUIRED), which would otherwise abort configure.
+	set(MSDFGEN_USE_OPENMP ${SLUGHORN_OPENMP_FOUND} CACHE BOOL "" FORCE)
 	set(MSDFGEN_USE_SKIA OFF CACHE BOOL "" FORCE)
 	set(MSDFGEN_DISABLE_SVG OFF CACHE BOOL "" FORCE)
 	set(MSDFGEN_DISABLE_PNG OFF CACHE BOOL "" FORCE)
@@ -213,9 +230,7 @@ if(SLUGHORN_BLEND2D)
 endif()
 
 if(SLUGHORN_RENDER_PARALLEL)
-	find_package(OpenMP QUIET)
-
-	if(OpenMP_CXX_FOUND)
+	if(SLUGHORN_OPENMP_FOUND)
 		target_compile_definitions(slughorn PUBLIC SLUGHORN_HAS_PARALLEL)
 		target_link_libraries(slughorn PUBLIC OpenMP::OpenMP_CXX)
 		message(STATUS "SLUGHORN_RENDER_PARALLEL: using OpenMP")
@@ -232,12 +247,37 @@ endif()
 # whether Python bindings are built. We only auto-configure them when
 # slughorn is the top-level project.
 
-if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
+option(SLUGHORN_PYTHON "Build Python bindings (top-level builds only)" ON)
+
+set(SLUGHORN_PYTHON_ENABLED OFF)
+
+if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME AND SLUGHORN_PYTHON)
 	# An extension module needs Python headers but must not link libpython. manylinux
 	# deliberately omits the embeddable Development.Embed library, so request the
 	# module-development component rather than the aggregate "Development" one (same fix as
 	# OpenSceneGraph.py's CMakeLists.txt:10-11).
-	find_package(Python3 COMPONENTS Interpreter Development.Module REQUIRED)
+	#
+	# A wheel build (scikit-build-core defines SKBUILD) exists only to produce the module, so
+	# there a missing Python stays fatal. Everywhere else the bindings are a convenience: a
+	# machine without Python development files (e.g., a fresh Windows/MSVC setup) should still
+	# be able to build and test the C++ library.
+	if(DEFINED SKBUILD)
+		find_package(Python3 COMPONENTS Interpreter Development.Module REQUIRED)
+	else()
+		find_package(Python3 COMPONENTS Interpreter Development.Module QUIET)
+	endif()
+
+	if(Python3_FOUND)
+		set(SLUGHORN_PYTHON_ENABLED ON)
+	else()
+		message(WARNING
+			"SLUGHORN_PYTHON=ON but Python 3 (interpreter + development files) was not "
+			"found; skipping the Python bindings. Pass -DSLUGHORN_PYTHON=OFF to silence this."
+		)
+	endif()
+endif()
+
+if(SLUGHORN_PYTHON_ENABLED)
 
 	if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ext/pybind11/CMakeLists.txt")
 		message(FATAL_ERROR
@@ -335,10 +375,16 @@ option(SLUGHORN_BUILD_TESTS "Compile testing files" OFF)
 if(SLUGHORN_BUILD_TESTS)
 	enable_testing()
 
-	find_package(PkgConfig REQUIRED)
+	# pkg-config is only used to locate optional test dependencies (Cairo), so
+	# its absence (e.g., minimal WSL images, MSVC) should not be fatal.
+	find_package(PkgConfig QUIET)
 
 	# Cairo (optional)
-	pkg_check_modules(CAIRO IMPORTED_TARGET cairo)
+	if(PKG_CONFIG_FOUND)
+		pkg_check_modules(CAIRO IMPORTED_TARGET cairo)
+	else()
+		message(STATUS "slughorn tests: pkg-config not found, cannot search for Cairo")
+	endif()
 
 	if(CAIRO_FOUND)
 		add_executable(slughorn-test-cairo "test/slughorn-test-cairo.cpp")

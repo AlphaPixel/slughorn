@@ -7,6 +7,10 @@
 // WIP: there is deliberately no multi-layer CompositeShape hit test here yet - dropped pending a
 // future CompositeSampler; not an oversight.
 
+// These checks are plain assert()s: keep them live even in NDEBUG (Release) builds, or the test
+// silently "passes" having checked nothing. Must precede every #include (incl. <cassert>).
+#undef NDEBUG
+
 #include "slughorn/canvas.hpp"
 #include "slughorn/render.hpp"
 
